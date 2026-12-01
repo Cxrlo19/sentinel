@@ -1,0 +1,25 @@
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Generated datasets
+simulator/data/
+
+# Trained ML artifacts
+*.joblib
+
+# Frontend
+node_modules/
+.next/
+
+# IDE
+.vscode/
+
+# Logs
+*.log
