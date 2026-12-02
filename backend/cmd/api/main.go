@@ -61,14 +61,25 @@ func main() {
 
 	modelRepo := repository.NewMLModelRepository(pool)
 
-	// Telemetry dependencies
+	// Repositories
 	telemetryRepo := repository.NewTelemetryRepository(pool)
+	anomalyRepo := repository.NewAnomalyRepository(pool)
+	alertRepo := repository.NewAlertRepository(pool)
 
+	// Alert service
+	alertService := services.NewAlertService(
+		alertRepo,
+		anomalyRepo,
+	)
+
+	// Telemetry service
 	telemetryService := services.NewTelemetryService(
 		telemetryRepo,
 		applicationRepo,
 		modelRepo,
 		mlClient,
+		anomalyRepo,
+		alertService,
 	)
 
 	telemetryHandler := handlers.NewTelemetryHandler(

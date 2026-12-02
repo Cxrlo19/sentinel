@@ -7,6 +7,7 @@ from profiles import ApplicationProfile, PAYMENT_SERVICE
 rng = np.random.default_rng(seed=42)
 
 
+
 def generate_normal(profile: ApplicationProfile) -> dict:
     response_time = max(
         0,

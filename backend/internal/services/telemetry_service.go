@@ -22,10 +22,12 @@ var (
 )
 
 type TelemetryService struct {
-	repo      *repository.TelemetryRepository
-	appRepo   *repository.ApplicationRepository
-	modelRepo *repository.MLModelRepository
-	mlClient  *clients.MLClient
+	repo         *repository.TelemetryRepository
+	appRepo      *repository.ApplicationRepository
+	modelRepo    *repository.MLModelRepository
+	mlClient     *clients.MLClient
+	anomalyRepo  *repository.AnomalyRepository
+	alertService *AlertService
 }
 
 func NewTelemetryService(
@@ -33,13 +35,17 @@ func NewTelemetryService(
 	appRepo *repository.ApplicationRepository,
 	modelRepo *repository.MLModelRepository,
 	mlClient *clients.MLClient,
+	anomalyRepo *repository.AnomalyRepository,
+	alertService *AlertService,
 ) *TelemetryService {
 
 	return &TelemetryService{
-		repo:      repo,
-		appRepo:   appRepo,
-		modelRepo: modelRepo,
-		mlClient:  mlClient,
+		repo:         repo,
+		appRepo:      appRepo,
+		modelRepo:    modelRepo,
+		mlClient:     mlClient,
+		anomalyRepo:  anomalyRepo,
+		alertService: alertService,
 	}
 }
 
@@ -198,6 +204,50 @@ func (s *TelemetryService) runInference(
 	if err != nil {
 		log.Printf("Inference failed: %v", err)
 		return
+	}
+
+	// Persist detected anomalies
+
+	if prediction.IsAnomaly {
+		anomaly, err := s.anomalyRepo.Create(
+			ctx,
+			models.CreateAnomalyRequest{
+				TelemetryID:  telemetry.ID,
+				ModelID:      model.ID,
+				AnomalyScore: prediction.AnomalyScore,
+			},
+		)
+
+		if err != nil {
+			log.Printf("Failed to store anomaly: %v", err)
+			return
+		}
+
+		log.Printf(
+			"Anomaly persisted | Anomaly ID: %d | Telemetry ID: %d",
+			anomaly.ID,
+			telemetry.ID,
+		)
+
+		// Evaluate whether an alert should be generated
+		alert, err := s.alertService.Evaluate(
+			ctx,
+			telemetry.ApplicationID,
+			anomaly,
+		)
+
+		if err != nil {
+			log.Printf("Alert evaluation failed: %v", err)
+			return
+		}
+
+		if alert != nil {
+			log.Printf(
+				"Alert generated | Alert ID: %d | Severity: %s",
+				alert.ID,
+				alert.Severity,
+			)
+		}
 	}
 
 	// Log prediction
