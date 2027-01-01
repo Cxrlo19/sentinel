@@ -1,22 +1,103 @@
-
 services:
   postgres:
     image: postgres:17
-    container_name: sentinel-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?Run scripts/init_env.py first}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/init_env.py first}
+      POSTGRES_DB: ${POSTGRES_DB:-sentinel}
     ports:
-      - "127.0.0.1:${POSTGRES_PORT}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
-      interval: 10s
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 20
+
+  ml-service:
+    build:
+      context: .
+      dockerfile: ml-service/Dockerfile
+    restart: unless-stopped
+    volumes:
+      - models:/models:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ml-service:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-sentinel}?sslmode=disable
+      ML_SERVICE_URL: http://ml-service:8000
+      SENTINEL_ADMIN_TOKEN: ${SENTINEL_ADMIN_TOKEN:?Generate local tokens}
+      SENTINEL_INGEST_TOKEN: ${SENTINEL_INGEST_TOKEN:?Generate local tokens}
+      SENTINEL_BASELINE_LEGACY: ${SENTINEL_BASELINE_LEGACY:-false}
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  bootstrap:
+    build:
+      context: .
+      dockerfile: ml-service/Dockerfile
+    command: ["python", "bootstrap.py"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      SENTINEL_API_URL: http://backend:8080
+      SENTINEL_ADMIN_TOKEN: ${SENTINEL_ADMIN_TOKEN}
+      SENTINEL_DEMO_APP_NAME: ${SENTINEL_DEMO_APP_NAME:-Payment Service}
+    volumes:
+      - models:/models
+    restart: "no"
+
+  frontend:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      SENTINEL_API_URL: http://backend:8080
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  simulator:
+    profiles: ["demo"]
+    build:
+      context: .
+      dockerfile: simulator/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    environment:
+      SENTINEL_API_URL: http://backend:8080
+      SENTINEL_INGEST_TOKEN: ${SENTINEL_INGEST_TOKEN}
+      SIMULATOR_INTERVAL: ${SIMULATOR_INTERVAL:-10}
+      DEMO_APPLICATION_ID_FILE: /models/demo_application_id
+    volumes:
+      - models:/models:ro
 
 volumes:
   postgres_data:
+  models:

@@ -35,7 +35,7 @@ func (s *AlertService) Evaluate(
 		ctx,
 		applicationID,
 		anomaly.ModelID,
-		anomaly.TelemetryID,
+		*anomaly.TelemetryID,
 	)
 
 	if err != nil {

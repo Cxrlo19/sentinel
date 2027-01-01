@@ -4,14 +4,13 @@ import (
 	"context"
 
 	"github.com/Cxrlo18/sentinel/backend/internal/models"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type TelemetryRepository struct {
-	db *pgxpool.Pool
+	db DBTX
 }
 
-func NewTelemetryRepository(db *pgxpool.Pool) *TelemetryRepository {
+func NewTelemetryRepository(db DBTX) *TelemetryRepository {
 	return &TelemetryRepository{db: db}
 }
 

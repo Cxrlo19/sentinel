@@ -3,8 +3,10 @@ package services
 import (
 	"context"
 	"errors"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"log"
 	"math"
+	"time"
 
 	"github.com/Cxrlo18/sentinel/backend/internal/clients"
 	"github.com/Cxrlo18/sentinel/backend/internal/models"
@@ -22,30 +24,24 @@ var (
 )
 
 type TelemetryService struct {
-	repo         *repository.TelemetryRepository
-	appRepo      *repository.ApplicationRepository
-	modelRepo    *repository.MLModelRepository
-	mlClient     *clients.MLClient
-	anomalyRepo  *repository.AnomalyRepository
-	alertService *AlertService
+	pool     *pgxpool.Pool
+	repo     *repository.TelemetryRepository
+	appRepo  *repository.ApplicationRepository
+	mlClient *clients.MLClient
 }
 
 func NewTelemetryService(
+	pool *pgxpool.Pool,
 	repo *repository.TelemetryRepository,
 	appRepo *repository.ApplicationRepository,
-	modelRepo *repository.MLModelRepository,
 	mlClient *clients.MLClient,
-	anomalyRepo *repository.AnomalyRepository,
-	alertService *AlertService,
 ) *TelemetryService {
 
 	return &TelemetryService{
-		repo:         repo,
-		appRepo:      appRepo,
-		modelRepo:    modelRepo,
-		mlClient:     mlClient,
-		anomalyRepo:  anomalyRepo,
-		alertService: alertService,
+		pool:     pool,
+		repo:     repo,
+		appRepo:  appRepo,
+		mlClient: mlClient,
 	}
 }
 
@@ -57,7 +53,7 @@ func (s *TelemetryService) Create(
 	// Validate application UUID
 	var uuid pgtype.UUID
 
-	if err := uuid.Scan(req.ApplicationID); err != nil {
+	if err := uuid.Scan(req.ApplicationID); err != nil || !uuid.Valid {
 		return nil, ErrInvalidApplicationID
 	}
 
@@ -73,7 +69,8 @@ func (s *TelemetryService) Create(
 	}
 
 	// Validate metric values
-	if math.IsNaN(*req.ResponseTimeMS) ||
+	if req.Timestamp.Before(time.Now().Add(-30*24*time.Hour)) || req.Timestamp.After(time.Now().Add(5*time.Minute)) ||
+		math.IsNaN(*req.ResponseTimeMS) ||
 		math.IsInf(*req.ResponseTimeMS, 0) ||
 		*req.ResponseTimeMS < 0 ||
 		*req.RequestCount < 0 ||
@@ -90,8 +87,18 @@ func (s *TelemetryService) Create(
 		return nil, ErrInvalidTelemetry
 	}
 
-	// Verify application exists
-	app, err := s.appRepo.GetByID(ctx, req.ApplicationID)
+	// Serialize ingestion and model activation by application, including late arrivals.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended(($1::uuid)::text,0))", req.ApplicationID); err != nil {
+		return nil, err
+	}
+	appRepo := repository.NewApplicationRepository(tx)
+	telemetryRepo := repository.NewTelemetryRepository(tx)
+	app, err := appRepo.GetByID(ctx, req.ApplicationID)
 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrApplicationNotFound
@@ -107,7 +114,7 @@ func (s *TelemetryService) Create(
 	}
 
 	// Store telemetry
-	telemetry, err := s.repo.Create(ctx, req)
+	telemetry, err := telemetryRepo.Create(ctx, req)
 
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -123,8 +130,12 @@ func (s *TelemetryService) Create(
 	}
 
 	// Perform automatic ML inference
-	s.runInference(ctx, telemetry)
-
+	if err = s.runInference(ctx, telemetry, tx); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
 	return telemetry, nil
 }
 
@@ -165,97 +176,45 @@ func (s *TelemetryService) GetByApplicationID(
 	)
 }
 
-func (s *TelemetryService) runInference(
-	ctx context.Context,
-	telemetry *models.Telemetry,
-) {
-
-	// Retrieve the active ML model
-	model, err := s.modelRepo.GetActiveByApplicationID(
-		ctx,
-		telemetry.ApplicationID,
-	)
-
+func (s *TelemetryService) runInference(ctx context.Context, telemetry *models.Telemetry, tx pgx.Tx) error {
+	modelRepo := repository.NewMLModelRepository(tx)
+	predictionRepo := repository.NewPredictionRepository(tx)
+	anomalyRepo := repository.NewAnomalyRepository(tx)
+	alertService := NewAlertService(repository.NewAlertRepository(tx), anomalyRepo)
+	model, err := modelRepo.GetActiveByApplicationID(ctx, telemetry.ApplicationID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		log.Println("No active model for application:",
-			telemetry.ApplicationID)
-		return
+		reason := "No active model"
+		return predictionRepo.Create(ctx, telemetry.ID, nil, "skipped", nil, &reason)
 	}
-
 	if err != nil {
-		log.Printf("Failed to retrieve model: %v", err)
-		return
+		return err
 	}
-
-	// Prepare the prediction request
 	req := models.PredictionRequest{
-		ApplicationID:  telemetry.ApplicationID,
-		ModelVersion:   model.Version,
-		ResponseTimeMS: telemetry.ResponseTimeMS,
-		RequestCount:   telemetry.RequestCount,
-		ErrorCount:     telemetry.ErrorCount,
-		CPUUsage:       telemetry.CPUUsage,
-		MemoryUsage:    telemetry.MemoryUsage,
+		ApplicationID: telemetry.ApplicationID, ModelVersion: model.Version,
+		ResponseTimeMS: telemetry.ResponseTimeMS, RequestCount: telemetry.RequestCount,
+		ErrorCount: telemetry.ErrorCount, CPUUsage: telemetry.CPUUsage, MemoryUsage: telemetry.MemoryUsage,
 	}
-
-	// Request prediction from FastAPI
 	prediction, err := s.mlClient.Predict(ctx, req)
-
-	if err != nil {
-		log.Printf("Inference failed: %v", err)
-		return
+	if err != nil || prediction == nil || prediction.ApplicationID != req.ApplicationID || prediction.ModelVersion != req.ModelVersion || math.IsNaN(prediction.AnomalyScore) || math.IsInf(prediction.AnomalyScore, 0) {
+		log.Printf("Inference failed for telemetry %d: %v", telemetry.ID, err)
+		reason := "ML service failed or returned an invalid response"
+		return predictionRepo.Create(ctx, telemetry.ID, &model.ID, "failed", nil, &reason)
 	}
-
-	// Persist detected anomalies
-
+	status := "normal"
 	if prediction.IsAnomaly {
-		anomaly, err := s.anomalyRepo.Create(
-			ctx,
-			models.CreateAnomalyRequest{
-				TelemetryID:  telemetry.ID,
-				ModelID:      model.ID,
-				AnomalyScore: prediction.AnomalyScore,
-			},
-		)
-
+		status = "anomaly"
+	}
+	if err = predictionRepo.Create(ctx, telemetry.ID, &model.ID, status, &prediction.AnomalyScore, nil); err != nil {
+		return err
+	}
+	if prediction.IsAnomaly {
+		anomaly, err := anomalyRepo.Create(ctx, models.CreateAnomalyRequest{TelemetryID: telemetry.ID, ModelID: model.ID, AnomalyScore: prediction.AnomalyScore})
 		if err != nil {
-			log.Printf("Failed to store anomaly: %v", err)
-			return
+			return err
 		}
-
-		log.Printf(
-			"Anomaly persisted | Anomaly ID: %d | Telemetry ID: %d",
-			anomaly.ID,
-			telemetry.ID,
-		)
-
-		// Evaluate whether an alert should be generated
-		alert, err := s.alertService.Evaluate(
-			ctx,
-			telemetry.ApplicationID,
-			anomaly,
-		)
-
-		if err != nil {
-			log.Printf("Alert evaluation failed: %v", err)
-			return
-		}
-
-		if alert != nil {
-			log.Printf(
-				"Alert generated | Alert ID: %d | Severity: %s",
-				alert.ID,
-				alert.Severity,
-			)
+		if _, err = alertService.Evaluate(ctx, telemetry.ApplicationID, anomaly); err != nil {
+			return err
 		}
 	}
-
-	// Log prediction
-	log.Printf(
-		"Telemetry ID: %d | Model: V%d | Anomaly: %t | Score: %.6f",
-		telemetry.ID,
-		prediction.ModelVersion,
-		prediction.IsAnomaly,
-		prediction.AnomalyScore,
-	)
+	return nil
 }

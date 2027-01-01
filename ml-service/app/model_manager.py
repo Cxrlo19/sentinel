@@ -1,5 +1,6 @@
 
 from pathlib import Path
+import os
 from uuid import UUID
 
 import joblib
@@ -9,9 +10,7 @@ from sklearn.ensemble import IsolationForest
 class ModelManager:
 
     def __init__(self):
-        self.models_dir = (
-            Path(__file__).resolve().parent.parent / "models"
-        )
+        self.models_dir = Path(os.environ.get("MODEL_DIR", str(Path(__file__).resolve().parent.parent / "models")))
 
         self.cache: dict[
             tuple[UUID, int], IsolationForest
