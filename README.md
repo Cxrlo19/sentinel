@@ -1,227 +1,118 @@
 # Sentinel
 
+[![Sentinel CI](https://github.com/Cxrlo19/sentinel/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Cxrlo19/sentinel/actions/workflows/ci.yml)
+
 **Intelligent Observability & ML-Powered Anomaly Detection Platform**
 
-Sentinel is an observability platform designed to monitor application performance, detect abnormal system behavior using machine learning, and generate operational alerts.
+Sentinel is a local-first observability platform written in Go, Python and TypeScript. It ingests application telemetry into PostgreSQL, detects abnormalities using versioned Isolation Forest models, persists inference outcomes and manages incidents through a live web dashboard.
 
-The platform combines a Go backend, a Python machine learning service, and PostgreSQL to provide automated telemetry ingestion, model inference, model versioning, and application monitoring.
-
-> Status: Under active development.
-
-## Features
-
-- Application registration and monitoring
-- Automated telemetry ingestion and validation
-- ML-powered anomaly detection using Isolation Forest
-- Cross-language service-to-service communication
-- Application-specific machine learning models
-- PostgreSQL-backed model registry
-- Dynamic model version selection
-- In-memory model caching
-- Synthetic telemetry generation
-- Model training, hyperparameter tuning, and evaluation
-
-## System Architecture
+## Architecture
 
 ```mermaid
-flowchart TD
-    A[Applications / Simulator] --> B[Go REST API]
+flowchart LR
+    A[Application or simulator] -->|Ingestion token| B[Go REST API]
     B --> C[(PostgreSQL)]
-    B --> D[Python FastAPI ML Service]
-    D --> E[Model Manager]
-    E --> F[Isolation Forest]
-    F --> G[Prediction]
+    B --> D[FastAPI inference service]
+    D --> E[(Versioned model artifacts)]
+    G[Bootstrap trainer] --> E
     G --> B
-    B --> H[Anomaly and Alert Engine - Planned]
-    I[Next.js Dashboard - Planned] --> B
+    B --> F[Prediction and alert engine]
+    H[Next.js dashboard] -->|Admin bearer token| B
+    F --> C
 ```
 
-## Technology Stack
+- Go, Chi, pgx: application registration, validated telemetry ingestion and incident lifecycle.
+- PostgreSQL: raw telemetry, result history, anomaly snapshots, model metadata and alerts.
+- Python, FastAPI, scikit-learn: Isolation Forest training, inference and model caching.
+- Next.js, TypeScript and Tailwind CSS: live operational dashboard, anomaly history, alert management and model registry.
+- Docker Compose: reproducible services and demo bootstrap; GitHub Actions: tests, builds and end-to-end pipeline.
 
-| Component | Technology |
-|---|---|
-| Backend | Go, Chi, pgx |
-| ML Service | Python, FastAPI |
-| Machine Learning | Scikit-learn, Isolation Forest |
-| Data Processing | NumPy, Pandas |
-| Database | PostgreSQL |
-| Infrastructure | Docker, Docker Compose |
-| Python Package Management | uv |
-| Model Serialization | Joblib |
-| Frontend (Planned) | Next.js, TypeScript, Tailwind CSS, shadcn/ui |
+## Getting started
 
-## Machine Learning
+Docker Compose v2 and Python 3 are required. Create local credentials and start the full demo:
 
-Sentinel uses an unsupervised Isolation Forest model to detect abnormal application behavior.
+```sh
+python scripts/init_env.py
+docker compose --profile demo up -d --build
+```
 
-### Input Features
+Open http://localhost:3000 and enter the SENTINEL_ADMIN_TOKEN from the generated .env. Bootstrap registers an application and model, then the simulator sends readings every ten seconds. The dashboard auto-refreshes.
 
-- Response time
-- Request count
-- Error rate
-- CPU utilization
-- Memory utilization
+- Go API: http://localhost:8080
+- PostgreSQL: localhost:5432 (loopback only)
+- ML service: internal Compose network
+- `docker compose logs bootstrap` reports training/registration progress.
+- `docker compose --profile demo down` stops services without deleting data.
 
-### Training Configuration
+See [local operation and deployment](docs/deployment.md) for an existing database upgrade, tokens, safety boundaries, and the verification workflow.
 
-| Parameter | Value |
-|---|---|
-| Algorithm | Isolation Forest |
-| Training samples | 5,000 |
-| Number of estimators | 200 |
-| Maximum samples | 1,024 |
-| Maximum features | 1.0 |
-| Contamination | 0.05 |
-| Random state | 42 |
+## API
 
-### Model Performance
+All /api/v1 routes require an Authorization bearer token. The ingestion token can only submit telemetry. Admin access is required for other operations.
 
-Evaluated on an independent synthetic test dataset containing 2,500 samples.
+| Method | Path | Purpose |
+|---|---|---|
+| GET | /health | API health (no token) |
+| POST / GET | /api/v1/applications | Register / list applications |
+| GET / PATCH | /api/v1/applications/{id} | Retrieve / update application |
+| POST | /api/v1/telemetry | Submit telemetry and run inference |
+| GET | /api/v1/applications/{id}/telemetry | Latest raw readings |
+| GET | /api/v1/applications/{id}/predictions | Normal, anomalous, skipped and failed inference |
+| GET | /api/v1/applications/{id}/anomalies | Anomaly history |
+| GET | /api/v1/applications/{id}/alerts | Alert history |
+| PATCH | /api/v1/alerts/{id} | Acknowledge or resolve an alert |
+| GET / POST | /api/v1/applications/{id}/models | List / register immutable model versions |
 
-| Metric | Result |
+The history endpoints accept a limit of 1–1000 (default 100). Alert transitions are idempotent: open → acknowledged → resolved, or open → resolved. Resolved alerts cannot reopen. A new alert may be created for a later three-reading incident.
+
+Example authenticated telemetry payload:
+
+```json
+{
+  "application_id": "<registered UUID>",
+  "timestamp": "<current UTC ISO 8601 timestamp>",
+  "response_time_ms": 150.0,
+  "request_count": 250,
+  "error_count": 2,
+  "cpu_usage": 35.0,
+  "memory_usage": 60.0
+}
+```
+
+## Machine learning
+
+Isolation Forest evaluates response time, request volume, calculated error rate, CPU and memory usage. Anomaly scores below zero indicate an outlier. Bootstrap trains on 5,000 normal synthetic samples and evaluates a separate 2,500-row synthetic test set. Previous independently seeded test results:
+
+| Metric | Value |
 |---|---:|
-| Accuracy | 95.16% |
+| Test accuracy | 95.16% |
 | Precision | 82.28% |
 | Recall | 96.60% |
-| F1 Score | 88.87% |
-| False Positive Rate | 5.20% |
+| F1 | 88.87% |
+| False-positive rate | 5.20% |
 
-These results are based on synthetic telemetry and do not represent validated production performance.
+These synthetic results do **not** represent validated production performance. Supported simulated incidents are latency spikes, traffic surges, error surges, CPU saturation and memory pressure. The legacy experiment scripts are retained for research; the bootstrap script is the normal demo setup route.
 
-### Supported Anomaly Scenarios
+## Testing
 
-- Latency spikes
-- Traffic surges
-- Error surges
-- CPU saturation
-- Memory pressure
-
-## Project Structure
-
-```text
-sentinel/
-├── backend/
-│   ├── cmd/
-│   └── internal/
-│       ├── clients/
-│       ├── database/
-│       ├── handlers/
-│       ├── models/
-│       ├── repository/
-│       └── services/
-├── ml-service/
-│   ├── app/
-│   └── models/
-├── simulator/
-├── database/
-│   └── migrations/
-├── frontend/
-├── docs/
-├── docker-compose.yml
-├── .env.example
-├── .gitignore
-└── README.md
-```
-
-## API Endpoints
-
-### Backend
-
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/health` | Backend health check |
-| POST | `/api/v1/applications` | Register an application |
-| GET | `/api/v1/applications` | Retrieve applications |
-| GET | `/api/v1/applications/{id}` | Retrieve an application |
-| PATCH | `/api/v1/applications/{id}` | Update an application |
-| POST | `/api/v1/telemetry` | Ingest and analyze telemetry |
-| GET | `/api/v1/applications/{id}/telemetry` | Retrieve historical telemetry |
-
-### ML Service
-
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/health` | ML service health check |
-| POST | `/internal/predict` | Perform model inference |
-
-## Local Development
-
-### Prerequisites
-
-- Go
-- Python 3.12
-- uv
-- Docker and Docker Compose
-
-### Start PostgreSQL
-
-```bash
-docker compose up -d
-```
-
-Configure environment variables using `.env.example` and apply the database migrations in numerical order.
-
-### Start the ML Service
-
-```bash
-cd ml-service
-uv sync
-uv run uvicorn app.main:app --port 8000
-```
-
-### Start the Backend
-
-```bash
+```sh
 cd backend
-go mod download
-go run ./cmd/api
+go test ./...
+go vet ./...
+cd ../ml-service
+uv sync --locked
+uv run --no-sync python -m unittest discover -s tests -v
+cd ../frontend
+npm ci
+npm run build
 ```
 
-Generate the synthetic datasets, train the model, and register its metadata in PostgreSQL before testing automatic inference.
+The integration workflow starts a clean PostgreSQL/API/ML/dashboard stack, runs bootstrap and exercises authentication, ingestion, late-arriving telemetry, alerts, model registry, prediction outcomes and the dashboard API proxy. See [deployment testing instructions](docs/deployment.md#verify-a-fresh-stack). It must run against disposable data.
 
-### Service Addresses
+## Scope and next steps
 
-| Service | Address |
-|---|---|
-| Backend API | http://localhost:8080 |
-| ML Service | http://localhost:8000 |
-| ML API Documentation | http://localhost:8000/docs |
-| PostgreSQL | localhost:5432 |
+Local MVP implementation includes telemetry ingestion, application-specific models, anomaly persistence, automatic alerts, their acknowledgement and resolution, browser dashboard and 30-day raw telemetry retention. It is deliberately not a production-cloud deployment.
 
-## Development Roadmap
+Future enhancements: evaluate real telemetry, compare deep-learning autoencoders against the Isolation Forest baseline, schedule retraining and model promotion, add robust multi-user identity and production-scale infrastructure.
 
-- [x] Project architecture
-- [x] PostgreSQL database design
-- [x] Application management API
-- [x] Telemetry ingestion API
-- [x] Synthetic data generation
-- [x] Anomaly scenario generation
-- [x] Model training and evaluation
-- [x] FastAPI inference service
-- [x] Model caching
-- [x] Model registry
-- [x] Dynamic model version selection
-- [x] Automatic ML inference
-- [ ] Anomaly persistence
-- [ ] Automatic alert generation
-- [ ] Live telemetry simulator
-- [ ] Observability dashboard
-- [ ] Authentication and authorization
-- [ ] Automated testing and CI/CD
-- [ ] Automated model retraining
-- [ ] Production deployment
-
-## Project Objectives
-
-Sentinel explores practical engineering concepts involved in developing and deploying machine learning systems:
-
-- Distributed systems
-- ML infrastructure
-- MLOps
-- Data engineering
-- Model lifecycle management
-- Backend engineering
-- System observability
-- Service reliability
-
-The objective is to develop an integrated machine learning system that goes beyond standalone model training and experimentation.
+Author: Carl Baptiste

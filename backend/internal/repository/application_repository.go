@@ -4,14 +4,13 @@ import (
 	"context"
 
 	"github.com/Cxrlo18/sentinel/backend/internal/models"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type ApplicationRepository struct {
-	db *pgxpool.Pool
+	db DBTX
 }
 
-func NewApplicationRepository(db *pgxpool.Pool) *ApplicationRepository {
+func NewApplicationRepository(db DBTX) *ApplicationRepository {
 	return &ApplicationRepository{db: db}
 }
 

@@ -26,3 +26,6 @@ node_modules/
 
 #
 .codex
+
+# Compiled backend artifacts
+*.exe

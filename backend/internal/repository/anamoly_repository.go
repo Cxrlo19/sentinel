@@ -4,15 +4,14 @@ import (
 	"context"
 
 	"github.com/Cxrlo18/sentinel/backend/internal/models"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type AnomalyRepository struct {
-	db *pgxpool.Pool
+	db DBTX
 }
 
 func NewAnomalyRepository(
-	db *pgxpool.Pool,
+	db DBTX,
 ) *AnomalyRepository {
 	return &AnomalyRepository{db: db}
 }
@@ -26,11 +25,11 @@ func (r *AnomalyRepository) Create(
 		INSERT INTO anomalies (
 			telemetry_id,
 			model_id,
-			anomaly_score
+			anomaly_score, application_id, observed_at
 		)
-		VALUES ($1, $2, $3)
+		SELECT $1, $2, $3, application_id, timestamp FROM telemetry WHERE id = $1
 		RETURNING id, telemetry_id, model_id,
-		          anomaly_score, detected_at
+		          anomaly_score, detected_at, application_id, observed_at
 	`
 
 	var anomaly models.Anomaly
@@ -46,7 +45,7 @@ func (r *AnomalyRepository) Create(
 		&anomaly.TelemetryID,
 		&anomaly.ModelID,
 		&anomaly.AnomalyScore,
-		&anomaly.DetectedAt,
+		&anomaly.DetectedAt, &anomaly.ApplicationID, &anomaly.ObservedAt,
 	)
 
 	if err != nil {
@@ -74,7 +73,7 @@ func (r *AnomalyRepository) HasConsecutiveAnomalies(
 		SELECT
 			COUNT(*) = 3
 			AND COUNT(a.id) = 3
-			AND MAX(t.id) = $3
+			AND COALESCE(BOOL_OR(t.id = $3),FALSE)
 		FROM recent_telemetry t
 		LEFT JOIN anomalies a
 			ON t.id = a.telemetry_id
@@ -92,4 +91,21 @@ func (r *AnomalyRepository) HasConsecutiveAnomalies(
 	).Scan(&consecutive)
 
 	return consecutive, err
+}
+
+func (r *AnomalyRepository) List(ctx context.Context, app string, limit int) ([]models.Anomaly, error) {
+	rows, err := r.db.Query(ctx, `SELECT id,telemetry_id,model_id,anomaly_score,detected_at,application_id,observed_at FROM anomalies WHERE application_id=$1 ORDER BY observed_at DESC,id DESC LIMIT $2`, app, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]models.Anomaly, 0)
+	for rows.Next() {
+		var v models.Anomaly
+		if err = rows.Scan(&v.ID, &v.TelemetryID, &v.ModelID, &v.AnomalyScore, &v.DetectedAt, &v.ApplicationID, &v.ObservedAt); err != nil {
+			return nil, err
+		}
+		result = append(result, v)
+	}
+	return result, rows.Err()
 }
